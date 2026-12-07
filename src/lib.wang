@@ -1,0 +1,271 @@
+// wang-dborm — connection pool, session and SQL repository core.
+//
+// Status: the pool, session lifecycle, SQL builder and in-memory connection
+// are implemented and tested. A real MySQL/Postgres wire driver is not claimed:
+// Wang still needs a binary-safe `bytes` value before MySQL packets can be
+// decoded. The `Connection` class is the driver boundary; replace `execute`
+// with a wire implementation when that lands.
+//
+// This library deliberately does not pretend to be a full ORM. It gives game
+// backends a stable pool/session/repository shape and deterministic SQL.
+
+pub class PoolConfig {
+    max_open: i64,
+    max_idle: i64,
+    idle_timeout_ms: i64,
+}
+
+pub fn default_pool_config() -> PoolConfig {
+    return new PoolConfig { max_open: 8, max_idle: 4, idle_timeout_ms: 30000 };
+}
+
+pub class Connection {
+    id: i64,
+    in_use: bool,
+    closed: bool,
+    last_used_ms: i64,
+    executed: List<string>,
+
+    // Driver boundary. The in-memory implementation records SQL and returns
+    // "ok"; a wire driver replaces this method in its own class.
+    pub fn execute(sql: string) -> string {
+        check_open(self);
+        self.executed.push(sql);
+        return "ok";
+    }
+
+    pub fn statements() -> i64 {
+        return self.executed.len();
+    }
+
+    pub fn last_sql() -> string {
+        if self.executed.len() == 0 {
+            return "";
+        }
+        return self.executed.get((self.executed.len() - 1) as i32);
+    }
+}
+
+fn check_open(conn: Connection) {
+    if conn.closed {
+        panic("connection is closed");
+    }
+}
+
+pub class ConnectionPool {
+    config: PoolConfig,
+    connections: List<Connection>,
+    next_id: i64,
+    borrows: i64,
+
+    pub fn borrow_at(now_ms: i64) -> Connection {
+        var i: i64 = 0;
+        while i < self.connections.len() {
+            let conn: Connection = self.connections.get(i as i32);
+            if !conn.in_use && !conn.closed {
+                conn.in_use = true;
+                conn.last_used_ms = now_ms;
+                self.borrows += 1;
+                return conn;
+            }
+            i += 1;
+        }
+        if self.connections.len() < self.config.max_open {
+            let conn: Connection = new Connection {
+                id: self.next_id,
+                in_use: true,
+                closed: false,
+                last_used_ms: now_ms,
+                executed: list.new()
+            };
+            self.next_id += 1;
+            self.borrows += 1;
+            self.connections.push(conn);
+            return conn;
+        }
+        panic("connection pool exhausted (max_open=" + to_string(self.config.max_open) + ")");
+        return new Connection {
+            id: -1,
+            in_use: false,
+            closed: true,
+            last_used_ms: now_ms,
+            executed: list.new()
+        };
+    }
+
+    pub fn release(conn: Connection) {
+        conn.in_use = false;
+        conn.last_used_ms = time.now_ms();
+    }
+
+    pub fn trim_idle_at(now_ms: i64) -> i64 {
+        var removed: i64 = 0;
+        var idle: i64 = self.idle_count();
+        var i: i64 = self.connections.len() - 1;
+        while i >= 0 && idle > self.config.max_idle {
+            let conn: Connection = self.connections.get(i as i32);
+            if !conn.in_use && !conn.closed {
+                conn.closed = true;
+                let dropped: Connection = self.connections.remove(i as i32);
+                idle -= 1;
+                removed += 1;
+            }
+            i -= 1;
+        }
+        return removed;
+    }
+
+    pub fn purge_idle_at(now_ms: i64) -> i64 {
+        var removed: i64 = 0;
+        var i: i64 = self.connections.len() - 1;
+        while i >= 0 {
+            let conn: Connection = self.connections.get(i as i32);
+            if !conn.in_use && !conn.closed {
+                if now_ms - conn.last_used_ms >= self.config.idle_timeout_ms {
+                    conn.closed = true;
+                    let dropped: Connection = self.connections.remove(i as i32);
+                    removed += 1;
+                }
+            }
+            i -= 1;
+        }
+        return removed;
+    }
+
+    pub fn size() -> i64 {
+        return self.connections.len();
+    }
+
+    pub fn in_use_count() -> i64 {
+        var count: i64 = 0;
+        var i: i64 = 0;
+        while i < self.connections.len() {
+            if self.connections.get(i as i32).in_use {
+                count += 1;
+            }
+            i += 1;
+        }
+        return count;
+    }
+
+    pub fn idle_count() -> i64 {
+        return self.size() - self.in_use_count();
+    }
+
+    pub fn borrows() -> i64 {
+        return self.borrows;
+    }
+}
+
+pub fn new_pool(config: PoolConfig) -> ConnectionPool {
+    return new ConnectionPool {
+        config: config,
+        connections: list.new(),
+        next_id: 1,
+        borrows: 0
+    };
+}
+
+pub class Session {
+    pool: ConnectionPool,
+    connection: Connection,
+    statements: i64,
+
+    pub fn execute(sql: string) -> string {
+        self.statements += 1;
+        return self.connection.execute(sql);
+    }
+
+    pub fn statements() -> i64 {
+        return self.statements;
+    }
+
+    pub fn close() {
+        self.pool.release(self.connection);
+    }
+}
+
+pub fn open_session(pool: ConnectionPool) -> Session {
+    let conn: Connection = pool.borrow_at(time.now_ms());
+    return new Session { pool: pool, connection: conn, statements: 0 };
+}
+
+// ------------------------------------------------------------- SQL core
+
+pub fn quote_ident(name: string) -> string {
+    let parts: [string] = name.trim().split(".");
+    var out: string = "";
+    var i: i64 = 0;
+    while i < parts.len() {
+        if i > 0 {
+            out += ".";
+        }
+        let part: string = parts[i].trim();
+        out += "`" + part.replace("`", "``") + "`";
+        i += 1;
+    }
+    return out;
+}
+
+pub fn quote_value(text: string) -> string {
+    var out: string = text.replace("\\", "\\\\");
+    out = out.replace("'", "''");
+    return "'" + out + "'";
+}
+
+pub class Repository {
+    table_name: string,
+    primary_key: string,
+
+    pub fn find_sql(id: i64) -> string {
+        return "SELECT * FROM " + quote_ident(self.table_name)
+        + " WHERE " + quote_ident(self.primary_key) + " = " + to_string(id)
+        + " LIMIT 1";
+    }
+
+    pub fn insert_sql(columns: [string], values: [string]) -> string {
+        if columns.len() != values.len() {
+            panic("insert columns and values length mismatch");
+        }
+        var names: string = "";
+        var vals: string = "";
+        var i: i64 = 0;
+        while i < columns.len() {
+            if i > 0 {
+                names += ", ";
+                vals += ", ";
+            }
+            names += quote_ident(columns[i]);
+            vals += quote_value(values[i]);
+            i += 1;
+        }
+        return "INSERT INTO " + quote_ident(self.table_name)
+        + " (" + names + ") VALUES (" + vals + ")";
+    }
+
+    pub fn update_sql(id: i64, columns: [string], values: [string]) -> string {
+        if columns.len() != values.len() {
+            panic("update columns and values length mismatch");
+        }
+        var assignments: string = "";
+        var i: i64 = 0;
+        while i < columns.len() {
+            if i > 0 {
+                assignments += ", ";
+            }
+            assignments += quote_ident(columns[i]) + " = " + quote_value(values[i]);
+            i += 1;
+        }
+        return "UPDATE " + quote_ident(self.table_name) + " SET " + assignments
+        + " WHERE " + quote_ident(self.primary_key) + " = " + to_string(id);
+    }
+
+    pub fn delete_sql(id: i64) -> string {
+        return "DELETE FROM " + quote_ident(self.table_name)
+        + " WHERE " + quote_ident(self.primary_key) + " = " + to_string(id);
+    }
+}
+
+pub fn new_repository(table_name: string, primary_key: string) -> Repository {
+    return new Repository { table_name: table_name, primary_key: primary_key };
+}

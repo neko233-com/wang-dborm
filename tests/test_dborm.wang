@@ -1,0 +1,81 @@
+import "../src/lib.wang" as dborm;
+
+@test
+fn pool_reuses_released_connection() {
+    let pool: dborm.ConnectionPool = dborm.new_pool(dborm.default_pool_config());
+    let first: dborm.Connection = pool.borrow_at(1000);
+    assert_eq(pool.size(), 1);
+    assert_eq(pool.in_use_count(), 1);
+    pool.release(first);
+
+    let second: dborm.Connection = pool.borrow_at(2000);
+    assert_eq(pool.size(), 1);
+    assert_eq(first.id, second.id);
+    assert_eq(pool.borrows(), 2);
+}
+
+@test
+fn pool_grows_up_to_max_open() {
+    let config: dborm.PoolConfig = new dborm.PoolConfig {
+        max_open: 2,
+        max_idle: 1,
+        idle_timeout_ms: 1000
+    };
+    let pool: dborm.ConnectionPool = dborm.new_pool(config);
+    let a: dborm.Connection = pool.borrow_at(0);
+    let b: dborm.Connection = pool.borrow_at(0);
+    assert_eq(pool.size(), 2);
+    assert_eq(pool.in_use_count(), 2);
+    pool.release(a);
+    pool.release(b);
+    assert_eq(pool.idle_count(), 2);
+}
+
+@test
+fn pool_purges_idle_connections() {
+    let config: dborm.PoolConfig = new dborm.PoolConfig {
+        max_open: 4,
+        max_idle: 4,
+        idle_timeout_ms: 100
+    };
+    let pool: dborm.ConnectionPool = dborm.new_pool(config);
+    let conn: dborm.Connection = pool.borrow_at(0);
+    pool.release(conn);
+    assert_eq(pool.purge_idle_at(50), 0);
+    assert_eq(pool.purge_idle_at(200), 1);
+    assert_eq(pool.size(), 0);
+}
+
+@test
+fn repository_builds_deterministic_sql() {
+    let repo: dborm.Repository = dborm.new_repository("game.player", "id");
+    assert_eq(repo.find_sql(7), "SELECT * FROM `game`.`player` WHERE `id` = 7 LIMIT 1");
+    assert_eq(
+    repo.insert_sql(["name", "hp"], ["Neko", "42"]),
+    "INSERT INTO `game`.`player` (`name`, `hp`) VALUES ('Neko', '42')"
+    );
+    assert_eq(
+    repo.update_sql(7, ["name"], ["O'Hara"]),
+    "UPDATE `game`.`player` SET `name` = 'O''Hara' WHERE `id` = 7"
+    );
+    assert_eq(repo.delete_sql(7), "DELETE FROM `game`.`player` WHERE `id` = 7");
+}
+
+@test
+fn session_executes_and_records() {
+    let pool: dborm.ConnectionPool = dborm.new_pool(dborm.default_pool_config());
+    let repo: dborm.Repository = dborm.new_repository("player", "id");
+    let session: dborm.Session = dborm.open_session(pool);
+    assert_eq(session.execute(repo.find_sql(1)), "ok");
+    assert_eq(session.statements(), 1);
+    session.close();
+    assert_eq(pool.in_use_count(), 0);
+}
+
+@test
+fn quote_helpers_reject_injection_shapes() {
+    assert_eq(dborm.quote_ident("player"), "`player`");
+    assert_eq(dborm.quote_ident("game.player"), "`game`.`player`");
+    assert_eq(dborm.quote_value("O'Hara"), "'O''Hara'");
+    assert_eq(dborm.quote_value("a\\b"), "'a\\\\b'");
+}

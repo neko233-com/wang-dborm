@@ -1,0 +1,12 @@
+import "../src/lib.wang" as dborm;
+
+fn main() {
+    let pool: dborm.ConnectionPool = dborm.new_pool(dborm.default_pool_config());
+    let repo: dborm.Repository = dborm.new_repository("player", "id");
+    let session: dborm.Session = dborm.open_session(pool);
+    io.println(repo.find_sql(1));
+    io.println(session.execute(repo.delete_sql(1)));
+    io.println(session.statements());
+    session.close();
+    io.println(pool.in_use_count());
+}

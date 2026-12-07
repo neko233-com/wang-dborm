@@ -1,0 +1,8 @@
+[package]
+name = "wang-dborm"
+version = "0.1.0-alpha.1"
+entry = "src/lib.wang"
+description = "Connection pool, sessions and SQL repository helpers for Wang"
+authors = ["Neko"]
+
+[dependencies]
