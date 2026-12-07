@@ -10,9 +10,9 @@
 // backends a stable pool/session/repository shape and deterministic SQL.
 
 pub class PoolConfig {
-    max_open: i64,
-    max_idle: i64,
-    idle_timeout_ms: i64,
+    max_open: int64;
+    max_idle: int64;
+    idle_timeout_ms: int64;
 }
 
 pub fn default_pool_config() -> PoolConfig {
@@ -20,11 +20,11 @@ pub fn default_pool_config() -> PoolConfig {
 }
 
 pub class Connection {
-    id: i64,
-    in_use: bool,
-    closed: bool,
-    last_used_ms: i64,
-    executed: List<string>,
+    id: int64;
+    in_use: bool;
+    closed: bool;
+    last_used_ms: int64;
+    executed: List<string>;
 
     // Driver boundary. The in-memory implementation records SQL and returns
     // "ok"; a wire driver replaces this method in its own class.
@@ -34,7 +34,7 @@ pub class Connection {
         return "ok";
     }
 
-    pub fn statements() -> i64 {
+    pub fn statements() -> int64 {
         return self.executed.len();
     }
 
@@ -42,7 +42,7 @@ pub class Connection {
         if self.executed.len() == 0 {
             return "";
         }
-        return self.executed.get((self.executed.len() - 1) as i32);
+        return self.executed.get((self.executed.len() - 1) as int32);
     }
 }
 
@@ -53,15 +53,15 @@ fn check_open(conn: Connection) {
 }
 
 pub class ConnectionPool {
-    config: PoolConfig,
-    connections: List<Connection>,
-    next_id: i64,
-    borrows: i64,
+    config: PoolConfig;
+    connections: List<Connection>;
+    next_id: int64;
+    borrows: int64;
 
-    pub fn borrow_at(now_ms: i64) -> Connection {
-        var i: i64 = 0;
+    pub fn borrow_at(now_ms: int64) -> Connection {
+        var i: int64 = 0;
         while i < self.connections.len() {
-            let conn: Connection = self.connections.get(i as i32);
+            let conn: Connection = self.connections.get(i as int32);
             if !conn.in_use && !conn.closed {
                 conn.in_use = true;
                 conn.last_used_ms = now_ms;
@@ -98,15 +98,15 @@ pub class ConnectionPool {
         conn.last_used_ms = time.now_ms();
     }
 
-    pub fn trim_idle_at(now_ms: i64) -> i64 {
-        var removed: i64 = 0;
-        var idle: i64 = self.idle_count();
-        var i: i64 = self.connections.len() - 1;
+    pub fn trim_idle_at(now_ms: int64) -> int64 {
+        var removed: int64 = 0;
+        var idle: int64 = self.idle_count();
+        var i: int64 = self.connections.len() - 1;
         while i >= 0 && idle > self.config.max_idle {
-            let conn: Connection = self.connections.get(i as i32);
+            let conn: Connection = self.connections.get(i as int32);
             if !conn.in_use && !conn.closed {
                 conn.closed = true;
-                let dropped: Connection = self.connections.remove(i as i32);
+                let dropped: Connection = self.connections.remove(i as int32);
                 idle -= 1;
                 removed += 1;
             }
@@ -115,15 +115,15 @@ pub class ConnectionPool {
         return removed;
     }
 
-    pub fn purge_idle_at(now_ms: i64) -> i64 {
-        var removed: i64 = 0;
-        var i: i64 = self.connections.len() - 1;
+    pub fn purge_idle_at(now_ms: int64) -> int64 {
+        var removed: int64 = 0;
+        var i: int64 = self.connections.len() - 1;
         while i >= 0 {
-            let conn: Connection = self.connections.get(i as i32);
+            let conn: Connection = self.connections.get(i as int32);
             if !conn.in_use && !conn.closed {
                 if now_ms - conn.last_used_ms >= self.config.idle_timeout_ms {
                     conn.closed = true;
-                    let dropped: Connection = self.connections.remove(i as i32);
+                    let dropped: Connection = self.connections.remove(i as int32);
                     removed += 1;
                 }
             }
@@ -132,15 +132,15 @@ pub class ConnectionPool {
         return removed;
     }
 
-    pub fn size() -> i64 {
+    pub fn size() -> int64 {
         return self.connections.len();
     }
 
-    pub fn in_use_count() -> i64 {
-        var count: i64 = 0;
-        var i: i64 = 0;
+    pub fn in_use_count() -> int64 {
+        var count: int64 = 0;
+        var i: int64 = 0;
         while i < self.connections.len() {
-            if self.connections.get(i as i32).in_use {
+            if self.connections.get(i as int32).in_use {
                 count += 1;
             }
             i += 1;
@@ -148,11 +148,11 @@ pub class ConnectionPool {
         return count;
     }
 
-    pub fn idle_count() -> i64 {
+    pub fn idle_count() -> int64 {
         return self.size() - self.in_use_count();
     }
 
-    pub fn borrows() -> i64 {
+    pub fn borrows() -> int64 {
         return self.borrows;
     }
 }
@@ -167,16 +167,16 @@ pub fn new_pool(config: PoolConfig) -> ConnectionPool {
 }
 
 pub class Session {
-    pool: ConnectionPool,
-    connection: Connection,
-    statements: i64,
+    pool: ConnectionPool;
+    connection: Connection;
+    statements: int64;
 
     pub fn execute(sql: string) -> string {
         self.statements += 1;
         return self.connection.execute(sql);
     }
 
-    pub fn statements() -> i64 {
+    pub fn statements() -> int64 {
         return self.statements;
     }
 
@@ -195,7 +195,7 @@ pub fn open_session(pool: ConnectionPool) -> Session {
 pub fn quote_ident(name: string) -> string {
     let parts: [string] = name.trim().split(".");
     var out: string = "";
-    var i: i64 = 0;
+    var i: int64 = 0;
     while i < parts.len() {
         if i > 0 {
             out += ".";
@@ -214,10 +214,10 @@ pub fn quote_value(text: string) -> string {
 }
 
 pub class Repository {
-    table_name: string,
-    primary_key: string,
+    table_name: string;
+    primary_key: string;
 
-    pub fn find_sql(id: i64) -> string {
+    pub fn find_sql(id: int64) -> string {
         return "SELECT * FROM " + quote_ident(self.table_name)
         + " WHERE " + quote_ident(self.primary_key) + " = " + to_string(id)
         + " LIMIT 1";
@@ -229,7 +229,7 @@ pub class Repository {
         }
         var names: string = "";
         var vals: string = "";
-        var i: i64 = 0;
+        var i: int64 = 0;
         while i < columns.len() {
             if i > 0 {
                 names += ", ";
@@ -243,12 +243,12 @@ pub class Repository {
         + " (" + names + ") VALUES (" + vals + ")";
     }
 
-    pub fn update_sql(id: i64, columns: [string], values: [string]) -> string {
+    pub fn update_sql(id: int64, columns: [string], values: [string]) -> string {
         if columns.len() != values.len() {
             panic("update columns and values length mismatch");
         }
         var assignments: string = "";
-        var i: i64 = 0;
+        var i: int64 = 0;
         while i < columns.len() {
             if i > 0 {
                 assignments += ", ";
@@ -260,7 +260,7 @@ pub class Repository {
         + " WHERE " + quote_ident(self.primary_key) + " = " + to_string(id);
     }
 
-    pub fn delete_sql(id: i64) -> string {
+    pub fn delete_sql(id: int64) -> string {
         return "DELETE FROM " + quote_ident(self.table_name)
         + " WHERE " + quote_ident(self.primary_key) + " = " + to_string(id);
     }
